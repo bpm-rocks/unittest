@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 
+# bpm is found on PATH at runtime, so ShellCheck can not follow it.
+# shellcheck disable=SC1091
 . bpm
 bpm::include assign
 bpm::include is
@@ -49,18 +51,24 @@ unittest::colorText() {
 #
 # Returns true (0) if there are functions listed, false otherwise.
 unittest::getTestFunctions() {
-    local list
+    local list name
 
-    list=$(declare -F | grep '^declare -f unittest::case::' || :)
-    list=${list//declare -f /}
-    list=( $list )
+    list=()
+
+    # Read the names one per line. Splitting a string into an array would
+    # expand glob characters in names and would depend on IFS. "declare -F"
+    # writes "declare -fx" for exported functions.
+    while IFS=' ' read -r _ _ name; do
+        if [[ "$name" == unittest::case::* ]]; then
+            list[${#list[@]}]=$name
+        fi
+    done <<< "$(declare -F)"
 
     if [[ "${#list[@]}" -eq 0 ]]; then
         return 1
     fi
 
-    # shellcheck disable=SC2068
-    local "${1-}" && assign::array "$1" ${list[@]+"${list[@]}"}
+    local "${1-}" && assign::array "$1" "${list[@]}"
 }
 
 
@@ -69,12 +77,10 @@ unittest::getTestFunctions() {
 unittest::resetTestSet() {
     local list testName
 
-    # Remove this function so there's no recursion.
-    #
-    # Returns nothing.
     # Dummy function. Intended to be overridden by a test set.
     #
     # Returns nothing.
+    # shellcheck disable=SC2329 # Called by unittest::runTest.
     unittest::setup() {
         :
     }
@@ -83,6 +89,7 @@ unittest::resetTestSet() {
     # Dummy function. Intended to be overridden by a test set.
     #
     # Returns nothing.
+    # shellcheck disable=SC2329 # Called by unittest::runTest.
     unittest::teardown() {
         :
     }
@@ -110,7 +117,9 @@ unittest::resetTestSet() {
 #   unittest::run
 #
 # Returns the result from unittest::showResults, where 0 means all tests
-# executed correctly and other numbers correspond to problems.
+# executed correctly and other numbers correspond to problems. When the test
+# file was executed directly (not sourced), this exits with that status
+# instead of returning.
 unittest::run() {
     local diff end start summary
 
@@ -120,11 +129,22 @@ unittest::run() {
     fi
 
     # Set a default list of modes. If a list was set, use that instead.
-    unittest::setModes "${UNITTEST_MODES[@]}" || return 1
+    # shellcheck disable=SC2068
+    unittest::setModes ${UNITTEST_MODES[@]+"${UNITTEST_MODES[@]}"} || return 1
     time::stampHr start
     UNITTEST_RUNNING=true unittest::runSet summary "${BASH_SOURCE[1]}"
     time::stampHr end
     time::stampDiff diff "$start" "$end"
+
+    # When the test file was executed directly (not sourced), exit with
+    # the result. Otherwise the rest of the test file would run again and
+    # the script would exit with the status of its last command instead
+    # of the test results.
+    if [[ "${FUNCNAME[1]-}" == main ]]; then
+        unittest::showResults "${summary[@]}" "$diff"
+        exit
+    fi
+
     unittest::showResults "${summary[@]}" "$diff"
 }
 
@@ -144,7 +164,8 @@ unittest::run() {
 #
 # Returns nothing.
 unittest::runSet() {
-    local fail list oldModes oldPwd oldSetOptions pass result test
+    local fail filename knownFunctions list mode newSetOptions oldModes \
+        oldPwd oldSetOptions pass result target test
 
     target=${1-}
     filename=${2-}
@@ -152,8 +173,11 @@ unittest::runSet() {
     fail=0
 
     oldPwd=$PWD
-    oldSetOptions=$-
-    oldModes=( "${UNITTEST_MODES[@]}" )
+
+    # $- can hold flags that "set" refuses, such as "c" from "bash -c",
+    # "i" and "s". Remove them so the options can be restored.
+    oldSetOptions=${-//[cirs]/}
+    oldModes=( ${UNITTEST_MODES[@]+"${UNITTEST_MODES[@]}"} )
     unittest::resetTestSet
 
     if [[ ! -f "$filename" ]]; then
@@ -169,7 +193,36 @@ unittest::runSet() {
         cd "${2%/*}"
     fi
 
+    # Remember the functions that exist before loading the test file.
+    knownFunctions=$(declare -F)
+
+    # shellcheck disable=SC1090
     . "./${filename##*/}"
+
+    # Functions that look like a test case, setup or tear down function but
+    # have a misspelled name would silently never run. Warn about them.
+    # This uses a subshell so the variables and shell options it changes
+    # do not reach the tests.
+    (
+        knownFunctions=$'\n'$knownFunctions$'\n'
+
+        while IFS=' ' read -r _ _ name; do
+            shopt -u nocasematch
+
+            # Lines look like "declare -f name" or "declare -fx name".
+            if [[ "$name" == unittest::case::* || "$knownFunctions" == *" $name"$'\n'* ]]; then
+                continue
+            fi
+
+            shopt -s nocasematch
+
+            case "$name" in
+                unit*|*::case*|*:case:*)
+                    echo "Warning: $filename defines $name(), which never runs. Name test cases unittest::case::* and use unittest::setup and unittest::teardown." >&2
+                    ;;
+            esac
+        done <<< "$(declare -F)"
+    )
 
     if unittest::getTestFunctions list; then
         for test in "${list[@]}"; do
@@ -192,8 +245,18 @@ unittest::runSet() {
 
     # Restore the environment
     cd "$oldPwd"
-    set "+$-" "-$oldSetOptions"
-    unittest::setModes "${oldModes[@]}" || return 1
+    newSetOptions=${-//[cirs]/}
+
+    if [[ -n "$newSetOptions" ]]; then
+        set "+$newSetOptions"
+    fi
+
+    if [[ -n "$oldSetOptions" ]]; then
+        set "-$oldSetOptions"
+    fi
+
+    # shellcheck disable=SC2068
+    unittest::setModes ${oldModes[@]+"${oldModes[@]}"} || return 1
 
     local "$target" && assign::array "$target" "$((pass + fail))" "$pass" "$fail"
 }
@@ -225,13 +288,15 @@ unittest::runSuite() {
     fi
 
     # Set a default list of modes. If a list was set, use that instead.
-    unittest::setModes "${UNITTEST_MODES[@]}" || return 1
+    # shellcheck disable=SC2068
+    unittest::setModes ${UNITTEST_MODES[@]+"${UNITTEST_MODES[@]}"} || return 1
     summary=()
     time::stampHr start
 
     for testFile in "$@"; do
         UNITTEST_RUNNING=true unittest::runSet setResult "$testFile"
-        unittest::addResults summary "${setResult[@]}" "${summary[@]}"
+        # shellcheck disable=SC2068
+        unittest::addResults summary "${setResult[@]}" ${summary[@]+"${summary[@]}"}
     done
 
     time::stampHr end
@@ -249,9 +314,11 @@ unittest::runSuite() {
 #
 #   unittest::runTest unittest::case::some-fancy-test strict
 #
+# The tear down function runs after the test. When it fails, the test fails.
+#
 # Returns true (0) when the test passes. Something else when it fails.
 unittest::runTest() {
-    local result
+    local result teardownResult
 
     result=0
     UNITTEST_MODE=$2 UNITTEST_FUNCTION=$1 unittest::setup || return 1
@@ -277,12 +344,21 @@ unittest::runTest() {
             ;;
 
         *)
-            echo "Unknown mode: $2"
+            echo "Unknown mode: $2" >&2
             return 4
     esac
 
-    # shellcheck disable=SC2064
-    UNITTEST_MODE=$2 UNITTEST_FUNCTION=$1 unittest::teardown
+    # Run the tear down function with strict::run so a failure is caught in
+    # every mode. In the strict modes, errors still stop it right away.
+    UNITTEST_MODE=$2 UNITTEST_FUNCTION=$1 strict::run teardownResult unittest::teardown
+
+    if [[ "$teardownResult" -ne 0 ]]; then
+        echo "Tear down failed with status $teardownResult" >&2
+
+        if [[ "$result" -eq 0 ]]; then
+            result=$teardownResult
+        fi
+    fi
 
     return "$result"
 }
