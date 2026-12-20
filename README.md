@@ -40,7 +40,7 @@ Save the file as `simple-math.test` and use `chmod a+x simple-math.test` to make
     ....
     4 passed, 0 failed in 0.024341684 seconds.
 
-Success! In case you are wondering about the 4 tests, there's more on that later. For now, just understand that it has to do with the different contexts that Bash can run in.
+Success! When a test fails, the test file exits with a status of 2 (1 when there are no test cases), so it works well in CI. In case you are wondering about the 4 tests, there's more on that later. For now, just understand that it has to do with the different contexts that Bash can run in.
 
 Another way to run the test is to use the `unittest` command. This will run the files as a suite. There's not a lot of difference between the two ways you can run the tests.
 
@@ -78,7 +78,11 @@ When test cases are executed, they all have the following set up:
 * The current working directory is where the test case's file is located.
 * A `unittest::setup` function will have been executed.
 * When the test ends, a `unittest::teardown` function will run, regardless of the test results.
-* A `$UNITTEST_MODE` variable is set so the test can handle specific modes differently.
+* A `$UNITTEST_MODE` variable is set so the test can handle specific modes differently, and `$UNITTEST_FUNCTION` holds the name of the test case.
+* Each test case runs in a subshell, so variables it sets, directories it changes to, and other changes do not affect the next test case.
+* Standard input is `/dev/null`. Tests run through [`strict`]'s `strict::run`, which runs commands as background jobs. If a test needs input, redirect it from a file or use a here-string.
+
+Functions whose names look like a misspelled test case or setup function, such as `unitTest::case::something`, `unittest::cases::something` or `unittest::setUp`, are never run. The test runner writes a warning about them to stderr but does not fail because of them.
 
 Unit tests must have unique names. This is because you are simply running Bash functions and Bash doesn't allow for you to have two identical function names. Names can be reused and repeated in different files. The restriction is only regarding the test names in a single file.
 
@@ -151,6 +155,16 @@ Each suite share a setup and tear down function. If you need to assign environme
     # Delete the temporary file
     unittest::teardown() {
         rm -f "$TEMPFILE"
+    }
+
+Be careful with `declare` and `local` in `unittest::setup`, including in files that `unittest::setup` loads with `.` or `source`. Inside a function, `declare` creates a local variable, so the variable disappears when `unittest::setup` returns and the tests can't see it. Use a plain assignment (`myVar=value` or `myArray=(one two)`), or `declare -g` if you only support Bash 4.2 and newer. Associative arrays need `declare -A`, so declare them at the top of the test file, outside of any function, and fill them in `unittest::setup`.
+
+    unittest::setup() {
+        # Does not work - only exists inside unittest::setup.
+        declare -a fruits=(apple banana)
+
+        # Works - the tests can use this variable.
+        vegetables=(carrot pea)
     }
 
 The `unittest::setup` function always runs just before a test executes. `unittest::teardown` always runs just after a test executes, even when the test fails. If `unittest::setup` returns an error, the test runner will catch it, flag the test as having failed, and not run the test. Only the return status of `unittest::setup` is checked, so put any command that could fail last or add `|| return 1` to it. When there is an error in the tear down function, it also will get caught and reported as a test failure.
