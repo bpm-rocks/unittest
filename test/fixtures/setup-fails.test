@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# shellcheck disable=SC1091
+. bpm
+bpm::include unittest
+unittest::run
+
+unittest::setup() {
+    return 1
+}
+
+unittest::case::not-run() {
+    echo "test body ran"
+}

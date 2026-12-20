@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# shellcheck disable=SC1091
+. bpm
+bpm::include unittest
+unittest::run
+
+unittest::setup() {
+    true
+}
+
+unittest::case::correct() {
+    true
+}
+
+helperFunction() {
+    true
+}
+
+unitTest::case::wrong-case() {
+    true
+}
+
+unittest::cases::plural() {
+    true
+}
+
+unittest:case:single-colons() {
+    true
+}
+
+unittest::setUp() {
+    true
+}

@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# shellcheck disable=SC1091
+. bpm
+bpm::include unittest
+unittest::run
+
+unittest::setModes strict loose
+
+unittest::case::show-mode() {
+    echo "mode=$UNITTEST_MODE"
+}

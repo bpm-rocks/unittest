@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# shellcheck disable=SC1091
+. bpm
+bpm::include unittest
+unittest::run
+
+unittest::setup() {
+    echo "setup $UNITTEST_FUNCTION $UNITTEST_MODE"
+}
+
+unittest::teardown() {
+    echo "teardown $UNITTEST_FUNCTION $UNITTEST_MODE"
+}
+
+unittest::case::one() {
+    echo "test $UNITTEST_FUNCTION $UNITTEST_MODE"
+}
+
+unittest::case::two() {
+    echo "test $UNITTEST_FUNCTION $UNITTEST_MODE"
+}

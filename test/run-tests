@@ -1,0 +1,465 @@
+#!/usr/bin/env bash
+#
+# Tests for unittest itself.
+#
+# A test framework can not be trusted to test itself, so this is a small,
+# standalone harness. Every check runs the `unittest` runner (or a short
+# driver script that loads libunittest) in a separate Bash process against
+# the fixture files in test/fixtures and looks at its exit status and
+# output.
+#
+# The runner and the fixtures are copied into a temporary sandbox that has
+# a bpm include file pointing at this checkout's libunittest, so the tests
+# never pick up another installed copy of unittest. The dependencies (is,
+# assign, strict, time) must already be installed with `bpm install`.
+#
+# Usage: test/run-tests [NAME_PATTERN]
+#
+# Runs every check whose name matches the optional glob pattern. Uses the
+# same Bash that runs this script, so `bash3.2 test/run-tests` tests with
+# Bash 3.2.
+
+# The driver scripts are single quoted so the inner Bash expands them.
+# shellcheck disable=SC2016
+
+set -u
+
+repoDir=$(cd "${BASH_SOURCE[0]%/*}/.." && pwd) || exit 1
+testBash=${BASH:-bash}
+checkPattern=${1:-*}
+checksRun=0
+checksFailed=0
+failedNames=()
+sandbox=
+
+# Results from the most recent run.
+status=
+stdout=
+stderr=
+
+
+# Creates the sandbox with the runner, fixtures and an include file for
+# this checkout's libunittest.
+setupSandbox() {
+    sandbox=$(mktemp -d "${TMPDIR:-/tmp}/unittest-tests.XXXXXX") || exit 1
+    mkdir -p "$sandbox/bpm-modules/.include"
+    printf '. %q\n' "$repoDir/libunittest" > "$sandbox/bpm-modules/.include/unittest"
+    cp "$repoDir/unittest" "$sandbox/unittest"
+    cp -R "$repoDir/test/fixtures" "$sandbox/fixtures"
+}
+
+
+cleanup() {
+    if [[ -n "$sandbox" ]]; then
+        rm -rf "$sandbox"
+    fi
+}
+
+
+# Removes ANSI color codes.
+stripColors() {
+    local esc
+
+    esc=$'\033'
+    sed "s/${esc}\\[[0-9;]*m//g"
+}
+
+
+# Runs a command in the sandbox with a fresh Bash and records status,
+# stdout and stderr (colors removed). Standard input is /dev/null.
+#
+# $1   - Directory, relative to the sandbox, to run in.
+# $2-@ - Arguments for Bash.
+runIn() {
+    local dir
+
+    dir=$1
+    shift
+    (
+        cd "$sandbox/$dir" || exit 99
+        "$testBash" "$@" > "$sandbox/.stdout" 2> "$sandbox/.stderr" < /dev/null
+    )
+    status=$?
+    stdout=$(stripColors < "$sandbox/.stdout")
+    stderr=$(stripColors < "$sandbox/.stderr")
+}
+
+
+# Runs the unittest runner from the sandbox root.
+#
+# $@ - Test files, relative to the sandbox.
+runUnittest() {
+    runIn . ./unittest "$@"
+}
+
+
+# Runs a short Bash script in the sandbox root after loading unittest.
+#
+# $1 - Script to run.
+runDriver() {
+    runIn . -c '. bpm; bpm::include unittest || exit 98
+'"$1"
+}
+
+
+# Assertion helpers. Each one prints a message and returns 1 on failure.
+fail() {
+    echo "    $*"
+    echo "    status: $status"
+    echo "    stdout:"
+    printf '%s\n' "$stdout" | sed 's/^/        /'
+    echo "    stderr:"
+    printf '%s\n' "$stderr" | sed 's/^/        /'
+
+    return 1
+}
+
+
+expectStatus() {
+    [[ "$status" == "$1" ]] || fail "expected exit status $1"
+}
+
+
+# $1 - Pattern (glob) that stdout must match.
+expectStdout() {
+    # shellcheck disable=SC2053
+    [[ "$stdout" == $1 ]] || fail "expected stdout to match: $1"
+}
+
+
+# $1 - Pattern (glob) that stderr must match.
+expectStderr() {
+    # shellcheck disable=SC2053
+    [[ "$stderr" == $1 ]] || fail "expected stderr to match: $1"
+}
+
+
+# $1 - Pattern (glob) that stdout must not match.
+rejectStdout() {
+    # shellcheck disable=SC2053
+    [[ "$stdout" != $1 ]] || fail "expected stdout not to match: $1"
+}
+
+
+# $1 - Pattern (glob) that stderr must not match.
+rejectStderr() {
+    # shellcheck disable=SC2053
+    [[ "$stderr" != $1 ]] || fail "expected stderr not to match: $1"
+}
+
+
+# Every function named check::* is a check. A check passes when it returns
+# 0. They use "|| return 1" after each step so all of the steps count.
+
+check::passing-file-exits-zero() {
+    runUnittest fixtures/pass.test
+    expectStatus 0 || return 1
+    expectStdout "*8 passed, 0 failed in *seconds.*" || return 1
+    rejectStdout "*Failure*"
+}
+
+check::failing-test-exits-two-and-names-test-and-mode() {
+    runUnittest fixtures/fail.test
+    expectStatus 2 || return 1
+    expectStdout "*4 passed, 4 failed in *" || return 1
+    expectStdout "*Failure: fixtures/fail.test, unittest::case::fails(), default mode*" || return 1
+    expectStdout "*Failure: fixtures/fail.test, unittest::case::fails(), loose mode*" || return 1
+    expectStdout "*Failure: fixtures/fail.test, unittest::case::fails(), strict mode*" || return 1
+    expectStdout "*Failure: fixtures/fail.test, unittest::case::fails(), strict-ignored mode*" || return 1
+    rejectStdout "*Failure: *passes()*"
+}
+
+check::file-without-tests-exits-one() {
+    runUnittest fixtures/no-tests.test
+    expectStatus 1 || return 1
+    expectStderr "*No test cases defined.*"
+}
+
+check::missing-file-is-a-failure() {
+    runUnittest fixtures/pass.test fixtures/does-not-exist.test
+    expectStatus 2 || return 1
+    expectStderr "*Test file does not exist: fixtures/does-not-exist.test*" || return 1
+    expectStdout "*8 passed, 1 failed in *"
+}
+
+check::no-arguments-shows-usage() {
+    runUnittest
+    expectStatus 1 || return 1
+    expectStderr "*Specify unit test files as arguments*" || return 1
+    expectStderr "*Test files must be specified.*"
+}
+
+check::suite-adds-up-results-of-all-files() {
+    runUnittest fixtures/pass.test fixtures/fail.test fixtures/pass.test
+    expectStatus 2 || return 1
+    expectStdout "*20 passed, 4 failed in *"
+}
+
+check::running-a-test-file-directly() {
+    runIn fixtures pass.test
+    expectStatus 0 || return 1
+    expectStdout "*8 passed, 0 failed in *" || return 1
+    runIn fixtures fail.test
+    expectStatus 2 || return 1
+    expectStdout "*Failure: fail.test, unittest::case::fails(), strict mode*"
+}
+
+check::test-files-from-other-directories() {
+    # Each test runs in its own file's directory and the runner returns
+    # to the starting directory, so relative paths keep working.
+    runUnittest fixtures/cwd.test fixtures/subdir/cwd.test fixtures/cwd.test
+    expectStatus 0 || return 1
+    expectStdout "*12 passed, 0 failed in *"
+}
+
+check::modes-set-in-a-file-apply-to-that-file-only() {
+    runUnittest fixtures/modes.test fixtures/pass.test
+    expectStatus 0 || return 1
+    expectStdout "*mode=strict*" || return 1
+    expectStdout "*mode=loose*" || return 1
+    rejectStdout "*mode=default*" || return 1
+    expectStdout "*10 passed, 0 failed in *"
+}
+
+check::modes-from-the-environment() {
+    runIn . -c 'UNITTEST_MODES=strict ./unittest fixtures/pass.test'
+    expectStatus 0 || return 1
+    expectStdout "*2 passed, 0 failed in *"
+}
+
+check::invalid-mode-is-an-error() {
+    runIn . -c 'UNITTEST_MODES=sloppy ./unittest fixtures/pass.test'
+    expectStatus 1 || return 1
+    expectStderr "*Invalid mode: sloppy*"
+}
+
+check::modes-control-error-handling() {
+    runUnittest fixtures/contexts.test
+    expectStatus 2 || return 1
+    expectStdout "*Failure: fixtures/contexts.test, unittest::case::unbound-variable(), strict mode*" || return 1
+    expectStdout "*Failure: fixtures/contexts.test, unittest::case::unbound-variable(), strict-ignored mode*" || return 1
+    rejectStdout "*unbound-variable(), default mode*" || return 1
+    rejectStdout "*unbound-variable(), loose mode*" || return 1
+    expectStdout "*Failure: fixtures/contexts.test, unittest::case::fails-in-the-middle(), strict mode*" || return 1
+    rejectStdout "*fails-in-the-middle(), loose mode*" || return 1
+    expectStdout "*5 passed, 3 failed in *"
+}
+
+check::setup-and-teardown-run-around-each-test() {
+    runUnittest fixtures/setup-teardown.test
+    expectStatus 0 || return 1
+    expectStdout "*setup unittest::case::one default*test unittest::case::one default*teardown unittest::case::one default*" || return 1
+    expectStdout "*setup unittest::case::two strict-ignored*test unittest::case::two strict-ignored*teardown unittest::case::two strict-ignored*"
+}
+
+check::setup-failure-fails-the-test-without-running-it() {
+    runUnittest fixtures/setup-fails.test
+    expectStatus 2 || return 1
+    expectStdout "*0 passed, 4 failed in *" || return 1
+    rejectStdout "*test body ran*"
+}
+
+check::teardown-failure-fails-the-test-in-every-mode() {
+    runUnittest fixtures/teardown-fails.test
+    expectStatus 2 || return 1
+    expectStdout "*teardown-fails.test, unittest::case::passes(), default mode*" || return 1
+    expectStdout "*teardown-fails.test, unittest::case::passes(), loose mode*" || return 1
+    expectStdout "*teardown-fails.test, unittest::case::passes(), strict mode*" || return 1
+    expectStdout "*teardown-fails.test, unittest::case::passes(), strict-ignored mode*" || return 1
+    expectStdout "*0 passed, 4 failed in *"
+}
+
+check::tests-do-not-share-state() {
+    runUnittest fixtures/isolation.test
+    expectStatus 0 || return 1
+    expectStdout "*8 passed, 0 failed in *"
+}
+
+check::tests-and-setup-are-reset-between-files() {
+    # setup-fails.test defines a failing setup and its own tests. Neither
+    # may leak into pass.test.
+    runUnittest fixtures/setup-fails.test fixtures/pass.test
+    expectStatus 2 || return 1
+    expectStdout "*8 passed, 4 failed in *"
+}
+
+check::stdin-of-tests-is-dev-null() {
+    runIn . -c 'echo some-input | ./unittest fixtures/stdin.test'
+    expectStatus 0 || return 1
+    expectStdout "*4 passed, 0 failed in *"
+}
+
+check::exported-test-functions-run() {
+    runUnittest fixtures/exported.test
+    expectStatus 0 || return 1
+    expectStdout "*8 passed, 0 failed in *"
+}
+
+check::test-names-with-glob-characters-run() {
+    runUnittest fixtures/glob-names.test
+    expectStatus 0 || return 1
+    expectStdout "*8 passed, 0 failed in *"
+}
+
+check::warns-about-misnamed-test-functions() {
+    runUnittest fixtures/misnamed.test
+    expectStatus 0 || return 1
+    expectStdout "*4 passed, 0 failed in *" || return 1
+    expectStderr "*unitTest::case::wrong-case()*" || return 1
+    expectStderr "*unittest::cases::plural()*" || return 1
+    expectStderr "*unittest:case:single-colons()*" || return 1
+    expectStderr "*unittest::setUp()*" || return 1
+    rejectStderr "*helperFunction*" || return 1
+    rejectStderr "*unittest::case::correct*" || return 1
+    rejectStderr "*unittest::setup()*"
+}
+
+check::warns-about-misnamed-test-functions-once() {
+    # A later file does not repeat the warnings for an earlier file.
+    runUnittest fixtures/misnamed.test fixtures/pass.test
+    expectStatus 0 || return 1
+    [[ "$stderr" == *wrong-case* ]] || fail "expected a warning" || return 1
+    [[ "${stderr#*wrong-case}" != *wrong-case* ]] || fail "warned twice"
+}
+
+check::no-warnings-for-correct-files() {
+    runUnittest fixtures/pass.test fixtures/setup-teardown.test
+    expectStatus 0 || return 1
+    [[ -z "$stderr" ]] || fail "expected no stderr output"
+}
+
+check::run-set-does-not-leak-variables() {
+    runDriver 'unittest::setModes default
+unittest::runSet setResult fixtures/pass.test > /dev/null
+echo "result=${setResult[*]}"
+for var in filename mode target; do
+    if declare -p "$var" > /dev/null 2>&1; then
+        echo "leaked: $var"
+    fi
+done'
+    expectStatus 0 || return 1
+    expectStdout "*result=2 2 0*" || return 1
+    rejectStdout "*leaked*"
+}
+
+check::run-set-restores-shell-options() {
+    # Running from "bash -c" puts "c" in $-, which "set" refuses.
+    runDriver 'unittest::runSuite fixtures/set-u.test fixtures/pass.test
+echo "status=$?"
+echo "options=$-"'
+    expectStatus 0 || return 1
+    expectStdout "*status=0*" || return 1
+    rejectStdout "*options=*u*" || return 1
+    rejectStderr "*invalid option*"
+}
+
+check::works-with-nounset-in-the-caller() {
+    runDriver 'set -u
+unittest::runSuite fixtures/pass.test
+echo "status=$?"'
+    expectStatus 0 || return 1
+    expectStdout "*8 passed, 0 failed*" || return 1
+    expectStdout "*status=0*" || return 1
+    rejectStderr "*unbound*"
+}
+
+check::run-with-nounset-in-the-test-file() {
+    runIn fixtures nounset-before-run.test
+    expectStatus 0 || return 1
+    expectStdout "*8 passed, 0 failed in *" || return 1
+    rejectStderr "*unbound*"
+}
+
+check::add-results() {
+    runDriver 'summary=()
+unittest::addResults summary 3 2 1 "${summary[@]}"
+unittest::addResults summary 5 5 0 "${summary[@]}"
+echo "summary=${summary[*]}"'
+    expectStatus 0 || return 1
+    expectStdout "summary=8 7 1"
+}
+
+check::show-results-return-codes() {
+    runDriver 'unittest::showResults 2 2 0 1.5; echo "status=$?"
+unittest::showResults 2 1 1 1.5; echo "status=$?"
+unittest::showResults 0 0 0 1.5; echo "status=$?"'
+    expectStatus 0 || return 1
+    expectStdout "*2 passed, 0 failed in 1.5 seconds.*status=0*1 passed, 1 failed in 1.5 seconds.*status=2*status=1" || return 1
+    expectStderr "No test cases defined."
+}
+
+check::get-test-functions() {
+    runDriver 'unittest::getTestFunctions list; echo "none=$?"
+unittest::case::b() { :; }
+unittest::case::a() { :; }
+unittest::getTestFunctions list; echo "found=$? ${list[*]}"
+unittest::resetTestSet
+unittest::getTestFunctions list; echo "reset=$?"'
+    expectStatus 0 || return 1
+    expectStdout "*none=1*found=0 unittest::case::a unittest::case::b*reset=1*"
+}
+
+check::set-modes() {
+    runDriver 'unittest::setModes; echo "${UNITTEST_MODES[*]}"
+unittest::setModes "" strict; echo "${UNITTEST_MODES[*]}"
+unittest::setModes strict bogus; echo "status=$?"'
+    expectStatus 0 || return 1
+    expectStdout "default loose strict strict-ignored*strict*status=1" || return 1
+    expectStderr "*Invalid mode: bogus*"
+}
+
+check::run-test-unknown-mode() {
+    runDriver 'unittest::resetTestSet
+unittest::case::x() { :; }
+unittest::runTest unittest::case::x bogus; echo "status=$?"'
+    expectStatus 0 || return 1
+    expectStdout "*status=4*" || return 1
+    expectStderr "*Unknown mode: bogus*"
+}
+
+check::color-text() {
+    runDriver 'esc=$(printf "\033")
+[[ "$(unittest::colorText 32 hi)" == "${esc}[32mhi${esc}[39m" ]] && echo same'
+    expectStatus 0 || return 1
+    expectStdout same
+}
+
+
+main() {
+    local check
+
+    setupSandbox
+    trap cleanup EXIT
+    echo "Testing with Bash $BASH_VERSION"
+
+    for check in $(declare -F | sed -n 's/^declare -f* *check::/check::/p'); do
+        # shellcheck disable=SC2053
+        [[ "${check#check::}" == $checkPattern ]] || continue
+        checksRun=$((checksRun + 1))
+
+        if "$check"; then
+            echo "ok - ${check#check::}"
+        else
+            echo "not ok - ${check#check::}"
+            checksFailed=$((checksFailed + 1))
+            failedNames[${#failedNames[@]}]=${check#check::}
+        fi
+    done
+
+    echo ""
+    echo "$((checksRun - checksFailed)) of $checksRun checks passed."
+
+    if [[ "$checksRun" -eq 0 ]]; then
+        echo "No checks matched: $checkPattern"
+
+        return 1
+    fi
+
+    if [[ "$checksFailed" -gt 0 ]]; then
+        printf 'Failed: %s\n' "${failedNames[@]}"
+
+        return 1
+    fi
+}
+
+main

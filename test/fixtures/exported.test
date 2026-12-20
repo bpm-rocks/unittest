@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# shellcheck disable=SC1091
+. bpm
+bpm::include unittest
+unittest::run
+
+unittest::case::exported() {
+    true
+}
+
+export -f unittest::case::exported
+
+unittest::case::not-exported() {
+    true
+}
