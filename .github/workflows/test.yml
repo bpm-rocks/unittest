@@ -34,6 +34,13 @@ jobs:
       - name: Run tests
         run: bpm run test
 
+      # unittest supports Bash 3.2, the version macOS still ships.
+      - name: Run tests with Bash 3.2
+        run: |
+          docker run --rm -v "$PWD:/w" -v "$RUNNER_TEMP/bin:/bpmbin:ro" \
+            -w /w -e HOME=/tmp bash:3.2 \
+            bash -c 'PATH=/bpmbin:$PATH; test/run-tests'
+
       - name: ShellCheck
         run: |
           shellcheck --version
