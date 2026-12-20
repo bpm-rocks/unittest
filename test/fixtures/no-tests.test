@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# shellcheck disable=SC1091
+. bpm
+bpm::include unittest
+unittest::run
+
+# This file defines no test cases.
+helper() {
+    true
+}

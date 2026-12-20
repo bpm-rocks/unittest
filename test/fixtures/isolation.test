@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# shellcheck disable=SC1091
+. bpm
+bpm::include unittest
+unittest::run
+
+unittest::setup() {
+    fromSetup=yes
+}
+
+# Runs first because tests run in alphabetical order.
+unittest::case::a-changes-things() {
+    [[ "$fromSetup" == yes ]] || return 1
+    changed=yes
+    cd /
+}
+
+unittest::case::b-sees-no-changes() {
+    [[ "$fromSetup" == yes ]] || return 1
+    [[ -z "${changed-}" ]] || return 1
+    [[ "$PWD" == */fixtures ]]
+}

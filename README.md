@@ -3,7 +3,7 @@ BPM Package: UnitTest
 
 This is a very simplified and lightweight unit testing framework. It is geared to test Bash functions, but is also handy for running any shell commands. It requires [`bpm`] to run.
 
-This is a lighter alternative to [Bats](https://github.com/sstephenson/bats) that runs without warnings when you use `set -eE` and doesn't preprocess your script file. It allows for testing return codes in a typical Bash method, unlike [`assert.sh`](https://github.com/lehmannro/assert.sh). This also provides a cleaner output, testing in different contexts, and timing information as opposed to writing your own, simpler testing script. [`shunit2`](https://github.com/kward/shunit2) is an interesting alternative if you want the numerous assertion functions; this framework assumes you can use `[[` to test if strings are equal.
+This is a lighter alternative to [Bats](https://github.com/bats-core/bats-core) that runs without warnings when you use `set -eE` and doesn't preprocess your script file. It allows for testing return codes in a typical Bash method, unlike [`assert.sh`](https://github.com/lehmannro/assert.sh). This also provides a cleaner output, testing in different contexts, and timing information as opposed to writing your own, simpler testing script. [`shunit2`](https://github.com/kward/shunit2) is an interesting alternative if you want the numerous assertion functions; this framework assumes you can use `[[` to test if strings are equal.
 
 
 Installation
@@ -40,7 +40,7 @@ Save the file as `simple-math.test` and use `chmod a+x simple-math.test` to make
     ....
     4 passed, 0 failed in 0.024341684 seconds.
 
-Success! In case you are wondering about the 4 tests, there's more on that later. For now, just understand that it has to do with the different contexts that Bash can run in.
+Success! When a test fails, the test file exits with a status of 2 (1 when there are no test cases), so it works well in CI. In case you are wondering about the 4 tests, there's more on that later. For now, just understand that it has to do with the different contexts that Bash can run in.
 
 Another way to run the test is to use the `unittest` command. This will run the files as a suite. There's not a lot of difference between the two ways you can run the tests.
 
@@ -55,7 +55,7 @@ Test Cases
 A test case is a single unit test of your function or program. It must start with `unittest::case::` and be a valid function name. Here is another that confirms a file exists.
 
     unittest::case::data-file-is-downloaded() {
-        curl -O data.file http://example.com/data.file
+        curl -o data.file http://example.com/data.file
         [[ -f data.file ]]
     }
 
@@ -78,7 +78,11 @@ When test cases are executed, they all have the following set up:
 * The current working directory is where the test case's file is located.
 * A `unittest::setup` function will have been executed.
 * When the test ends, a `unittest::teardown` function will run, regardless of the test results.
-* A `$UNITTEST_MODE` variable is set so the test can handle specific modes differently.
+* A `$UNITTEST_MODE` variable is set so the test can handle specific modes differently, and `$UNITTEST_FUNCTION` holds the name of the test case.
+* Each test case runs in a subshell, so variables it sets, directories it changes to, and other changes do not affect the next test case.
+* Standard input is `/dev/null`. Tests run through [`strict`]'s `strict::run`, which runs commands as background jobs. If a test needs input, redirect it from a file or use a here-string.
+
+Functions whose names look like a misspelled test case or setup function, such as `unitTest::case::something`, `unittest::cases::something` or `unittest::setUp`, are never run. The test runner writes a warning about them to stderr but does not fail because of them.
 
 Unit tests must have unique names. This is because you are simply running Bash functions and Bash doesn't allow for you to have two identical function names. Names can be reused and repeated in different files. The restriction is only regarding the test names in a single file.
 
@@ -98,7 +102,7 @@ When `strict` is running, a test like this will fail. It's in `example/test-cont
         echo "$1" &> /dev/null
     }
 
-The `strict-ignore` mode is a bit weird because other types of errors do not trigger errors. To illustrate what I mean, here is another test. Again, it's a portion of `example/test-contexts.test`.
+The `strict-ignored` mode is a bit weird because other types of errors do not trigger errors. To illustrate what I mean, here is another test. Again, it's a portion of `example/test-contexts.test`.
 
     unittest::case::command-fails-but-next-command-works() {
         local result="$(
@@ -126,7 +130,7 @@ You can change the modes that are tested for a suite by adding one line to the b
     . bpm
     bpm::include unittest
 
-    # This is the line you must add. Specify any combinarion of the
+    # This is the line you must add. Specify any combination of the
     # available modes here.
     unittest::setModes strict loose
 
@@ -153,10 +157,20 @@ Each suite share a setup and tear down function. If you need to assign environme
         rm -f "$TEMPFILE"
     }
 
-The `unittest::setup` function always runs just before a test executes. `unittest::teardown` is placed on an `EXIT` hook so it always runs just after a test executes. If there is an error in the setup, the test runner will catch it, flag the test as having failed, and not run the test. When there is an error in the tear down function, it also will get caught and reported as a test failure.
+Be careful with `declare` and `local` in `unittest::setup`, including in files that `unittest::setup` loads with `.` or `source`. Inside a function, `declare` creates a local variable, so the variable disappears when `unittest::setup` returns and the tests can't see it. Use a plain assignment (`myVar=value` or `myArray=(one two)`), or `declare -g` if you only support Bash 4.2 and newer. Associative arrays need `declare -A`, so declare them at the top of the test file, outside of any function, and fill them in `unittest::setup`.
+
+    unittest::setup() {
+        # Does not work - only exists inside unittest::setup.
+        declare -a fruits=(apple banana)
+
+        # Works - the tests can use this variable.
+        vegetables=(carrot pea)
+    }
+
+The `unittest::setup` function always runs just before a test executes. `unittest::teardown` always runs just after a test executes, even when the test fails. If `unittest::setup` returns an error, the test runner will catch it, flag the test as having failed, and not run the test. Only the return status of `unittest::setup` is checked, so put any command that could fail last or add `|| return 1` to it. When there is an error in the tear down function, it also will get caught and reported as a test failure.
 
 
-[`bpm`]: https://bpm.rocks
+[`bpm`]: https://github.com/bpm-rocks/bpm
 [`strict`]: https://github.com/bpm-rocks/strict
 
 

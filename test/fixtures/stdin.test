@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# shellcheck disable=SC1091
+. bpm
+bpm::include unittest
+unittest::run
+
+unittest::case::stdin-is-empty() {
+    local line
+
+    if read -r line; then
+        echo "Read from stdin: $line"
+
+        return 1
+    fi
+}

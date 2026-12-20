@@ -1,0 +1,47 @@
+name: Test
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install bpm
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          curl -fsSL -o "$RUNNER_TEMP/bin/bpm" https://raw.githubusercontent.com/bpm-rocks/bpm/master/bpm
+          chmod 755 "$RUNNER_TEMP/bin/bpm"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      # Install the dependencies straight from their GitHub tarballs,
+      # dependencies first, so the build does not rely on the registry.
+      # The tests use this checkout's libunittest, not an installed copy.
+      - name: Install dependencies
+        run: |
+          for package in is assign strict time; do
+            bpm install "$package" "https://github.com/bpm-rocks/$package/archive/master.tar.gz"
+          done
+
+      - name: Run tests
+        run: bpm run test
+
+      # unittest supports Bash 3.2, the version macOS still ships.
+      - name: Run tests with Bash 3.2
+        run: |
+          docker run --rm -v "$PWD:/w" -v "$RUNNER_TEMP/bin:/bpmbin:ro" \
+            -w /w -e HOME=/tmp bash:3.2 \
+            bash -c 'PATH=/bpmbin:$PATH; test/run-tests'
+
+      - name: ShellCheck
+        run: |
+          shellcheck --version
+          shellcheck libunittest unittest test/run-tests example/*.test

@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# shellcheck disable=SC1091
+. bpm
+bpm::include unittest
+unittest::run
+
+unittest::case::runs-in-the-directory-of-the-file() {
+    [[ -f cwd.test && "$PWD" == */fixtures/subdir ]]
+}

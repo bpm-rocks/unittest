@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# shellcheck disable=SC1091
+. bpm
+bpm::include unittest
+unittest::run
+
+# Fails in strict and strict-ignored modes.
+unittest::case::unbound-variable() {
+    echo "$1" > /dev/null
+}
+
+# Fails only in strict mode. In strict-ignored mode the error is ignored.
+unittest::case::fails-in-the-middle() {
+    false
+    true
+}

@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# shellcheck disable=SC1091
+. bpm
+bpm::include unittest
+unittest::run
+
+# Options changed by a test file must not leak into the runner.
+set -u
+
+unittest::case::passes() {
+    true
+}

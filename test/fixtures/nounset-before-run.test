@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# shellcheck disable=SC1091
+. bpm
+bpm::include unittest
+set -u
+unittest::run
+
+unittest::case::true() {
+    true
+}
+
+unittest::case::math() {
+    [[ "$((2 + 2))" == 4 ]]
+}

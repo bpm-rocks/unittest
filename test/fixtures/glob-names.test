@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# shellcheck disable=SC1091
+. bpm
+bpm::include unittest
+unittest::run
+
+# A test file may change shell options. With nullglob, an unquoted
+# "unittest::case::is-this-run?" would expand to nothing.
+shopt -s nullglob
+
+unittest::case::is-this-run?() {
+    true
+}
+
+unittest::case::plain() {
+    true
+}
