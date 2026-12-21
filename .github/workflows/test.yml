@@ -21,26 +21,25 @@ jobs:
           curl -fsSL -o "$RUNNER_TEMP/bin/bpm" https://raw.githubusercontent.com/bpm-rocks/bpm/master/bpm
           chmod 755 "$RUNNER_TEMP/bin/bpm"
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/bin/bpm" version
 
-      # Install the dependencies straight from their GitHub tarballs,
-      # dependencies first, so the build does not rely on the registry.
       # The tests use this checkout's libunittest, not an installed copy.
       - name: Install dependencies
-        run: |
-          for package in is assign strict time; do
-            bpm install "$package" "https://github.com/bpm-rocks/$package/archive/master.tar.gz"
-          done
+        run: bpm install
 
       - name: Run tests
         run: bpm run test
 
-      # unittest supports Bash 3.2, the version macOS still ships.
+      # unittest supports Bash 3.2, the version macOS still ships. Mount
+      # the checkout at the same path: bpm stores absolute paths.
       - name: Run tests with Bash 3.2
         run: |
-          docker run --rm -v "$PWD:/w" -v "$RUNNER_TEMP/bin:/bpmbin:ro" \
-            -w /w -e HOME=/tmp bash:3.2 \
+          docker run --rm -v "$PWD:$PWD" -v "$RUNNER_TEMP/bin/bpm:/bpmbin/bpm:ro" \
+            -w "$PWD" -e HOME=/tmp bash:3.2 \
             bash -c 'PATH=/bpmbin:$PATH; test/run-tests'
 
+      # The unittest command is not bundled: test files load bpm and
+      # unittest themselves, so the command needs bpm anyway.
       - name: ShellCheck
         run: |
           shellcheck --version

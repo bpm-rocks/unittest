@@ -8,10 +8,13 @@
 # the fixture files in test/fixtures and looks at its exit status and
 # output.
 #
-# The runner and the fixtures are copied into a temporary sandbox that has
-# a bpm include file pointing at this checkout's libunittest, so the tests
-# never pick up another installed copy of unittest. The dependencies (is,
-# assign, strict, time) must already be installed with `bpm install`.
+# The runner and the fixtures are copied into a temporary sandbox. Its
+# bpm-modules folder is a copy of this checkout's, with this checkout's
+# libunittest and bpm.ini installed as the unittest package, so the tests
+# never pick up another installed copy of unittest and `bpm::include
+# unittest` loads the dependencies listed in bpm.ini. The dependencies (is,
+# assign, strict, time) must already be installed with `bpm install`. Some
+# checks run `bpm`, which must be in PATH.
 #
 # Usage: test/run-tests [NAME_PATTERN]
 #
@@ -38,12 +41,18 @@ stdout=
 stderr=
 
 
-# Creates the sandbox with the runner, fixtures and an include file for
-# this checkout's libunittest.
+# Creates the sandbox with the runner, fixtures, the installed dependencies
+# and this checkout's libunittest installed as a package, the way bpm
+# installs packages. The sandbox is also a project that depends on
+# unittest, for `bpm bundle`.
 setupSandbox() {
     sandbox=$(mktemp -d "${TMPDIR:-/tmp}/unittest-tests.XXXXXX") || exit 1
-    mkdir -p "$sandbox/bpm-modules/.include"
-    printf '. %q\n' "$repoDir/libunittest" > "$sandbox/bpm-modules/.include/unittest"
+    cp -R "$repoDir/bpm-modules" "$sandbox/bpm-modules" || exit 1
+    rm -rf "$sandbox/bpm-modules/unittest"
+    mkdir -p "$sandbox/bpm-modules/.include" "$sandbox/bpm-modules/unittest" "$sandbox/home" || exit 1
+    cp "$repoDir/bpm.ini" "$repoDir/libunittest" "$sandbox/bpm-modules/unittest/" || exit 1
+    printf '. "${BASH_SOURCE[0]%%/*}/../unittest/libunittest"\n' > "$sandbox/bpm-modules/.include/unittest"
+    printf '[dependencies]\nunittest=*\n' > "$sandbox/bpm.ini"
     cp "$repoDir/unittest" "$sandbox/unittest"
     cp -R "$repoDir/test/fixtures" "$sandbox/fixtures"
 }
@@ -415,6 +424,38 @@ unittest::runTest unittest::case::x bogus; echo "status=$?"'
     expectStatus 0 || return 1
     expectStdout "*status=4*" || return 1
     expectStderr "*Unknown mode: bogus*"
+}
+
+check::loading-the-library-runs-no-commands() {
+    # Without PATH, any external command would fail and print an error.
+    runIn . -c 'PATH=""; . "$1"; declare -F unittest::runSuite > /dev/null && echo defined' _ "$repoDir/libunittest"
+    expectStatus 0 || return 1
+    expectStdout defined || return 1
+    [[ -z "$stderr" ]] || fail "expected no stderr output"
+}
+
+check::loading-the-library-does-not-load-bpm() {
+    runIn . -c '. "$1"; declare -F bpm::include > /dev/null && echo loaded-bpm' _ "$repoDir/libunittest"
+    expectStatus 1 || return 1
+    rejectStdout "*loaded-bpm*"
+}
+
+check::bpm-include-loads-the-dependencies() {
+    runDriver 'for f in assign::value is::set strict::run time::stampHr unittest::runSuite; do
+    declare -F "$f" > /dev/null || echo "missing $f"
+done
+echo all-defined'
+    expectStatus 0 || return 1
+    expectStdout all-defined
+}
+
+check::bpm-bundle-accepts-the-library() {
+    printf '%s\n' '#!/usr/bin/env bash' '. bpm' 'bpm::include unittest' 'unittest::showResults 1 1 0 0.5' > "$sandbox/bundle-me"
+    runIn . -c 'HOME="$PWD/home" bpm bundle -o bundled bundle-me'
+    expectStatus 0 || return 1
+    runIn . -c 'PATH=/usr/bin:/bin; ! type -P bpm > /dev/null || exit 9; exec "$BASH" bundled'
+    expectStatus 0 || return 1
+    expectStdout "*1 passed, 0 failed in 0.5 seconds."
 }
 
 check::color-text() {

@@ -1,12 +1,7 @@
 #!/usr/bin/env bash
 
-# bpm is found on PATH at runtime, so ShellCheck can not follow it.
-# shellcheck disable=SC1091
-. bpm
-bpm::include assign
-bpm::include is
-bpm::include strict
-bpm::include time
+# This library needs "assign", "is", "strict" and "time", listed in bpm.ini.
+# bpm::include and bpm bundle load them first.
 
 
 # Adds together the results from running two test sets.
